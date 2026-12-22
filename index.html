@@ -124,6 +124,9 @@
   .form input[type=text], .form input[type=number], .form select { width:100%; }
   #photoPreview:not([src]), #cPhotoPreview:not([src]) { visibility:hidden; }
   .grid-side > * { min-width:0; }
+  .tag { display:inline-block; padding:2px 8px; border-radius:10px; font-size:12px; font-weight:600; }
+  .tag.good { background:rgba(46,204,113,.18); color:#5fe39a; } .tag.ok { background:rgba(241,196,15,.16); color:#f4d35e; } .tag.low { background:rgba(255,255,255,.08); color:var(--muted); }
+  #tab-bop .stats .stat small { display:block; }
   .grid-side.form-left { grid-template-columns: 320px minmax(320px, 1fr); }
   @media (max-width: 900px) { .grid-side.form-left { grid-template-columns: minmax(0, 1fr); } }
   @media (max-width: 600px) {
@@ -245,6 +248,7 @@
   <button data-tab="race">6 · Race</button>
   <button data-tab="tournament">7 · Tournament</button>
   <button data-tab="records">8 · Records</button>
+  <button data-tab="bop">9 · BOP</button>
 </nav>
 <div id="countdown"></div>
 <div id="noJs" style="background:#f85149;color:#fff;padding:10px 16px;font-weight:600">This viewer is not running the app, so the tabs and buttons won't work. Download index.html and open it in Chrome, Edge or your phone's browser.</div>
@@ -482,6 +486,21 @@
   </div>
 </section>
 
+<!-- ================= BOP ================= -->
+<section class="tab" id="tab-bop">
+  <div class="panel">
+    <h2>Balance of Performance</h2>
+    <p class="hint">Compares cars and lanes using every recorded lap. Each driver's own speed is taken out first, so a fast driver doesn't make a car or a lane look fast. Times are for an average driver.</p>
+    <div class="row">
+      <label class="inline">Session <select id="bSession">
+        <option value="">All</option><option value="practice">Practice</option><option value="qualy">Qualifying</option><option value="race">Race</option></select></label>
+      <label class="inline">Laps from <input id="bFrom" type="date"></label>
+      <label class="inline">Min. laps per car <select id="bMin"><option>5</option><option selected>10</option><option>20</option><option>40</option></select></label>
+    </div>
+  </div>
+  <div id="bopOut"></div>
+</section>
+
 <footer class="pro"><span>Ultimate Slot Racing · Webcam lap timing &amp; race management</span><span>© 2026 Martí Dulsat</span></footer>
 
 <script>
@@ -609,6 +628,57 @@ function setMatchWinner(t, ref, id) {
   if (m.a == null || m.b == null) return t;
   m.winner = (id === m.a || id === m.b) ? id : null;
   return recomputeTournament(t);
+}
+// Balance of Performance. Fits  log(lap) = base + driver + car + lane  so that driver skill is
+// separated from the car and the lane. Laps far from that driver's usual time with that car on that
+// lane (crashes, deslots, false triggers) are left out first.
+function bopMedian(a) { const b = [...a].sort((x, y) => x - y), m = b.length >> 1; return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2; }
+function computeBop(laps, opts = {}) {
+  const minLaps = opts.minLaps ?? 10;
+  const rows = laps.filter(r => r.cid && r.ln && r.ms > 0).map(r => ({ dr: r.did || 'n:' + (r.dn || '?'), c: r.cid, l: r.ln, ms: r.ms, y: Math.log(r.ms) }));
+  const key = r => r.dr + '|' + r.c + '|' + r.l, groups = new Map();
+  rows.forEach(r => { if (!groups.has(key(r))) groups.set(key(r), []); groups.get(key(r)).push(r.ms); });
+  const med = new Map([...groups].map(([k, a]) => [k, bopMedian(a)]));
+  const kept = rows.filter(r => { const m = med.get(key(r)); return r.ms <= m * 1.3 && r.ms >= m * 0.75; });
+  if (!kept.length) return null;
+  const D = new Map(), C = new Map(), L = new Map();
+  kept.forEach(r => { D.set(r.dr, 0); C.set(r.c, 0); L.set(r.l, 0); });
+  let mu = kept.reduce((a, r) => a + r.y, 0) / kept.length;
+  const fit = (F, k) => { const sum = new Map(), n = new Map();
+    kept.forEach(r => { const res = r.y - mu - D.get(r.dr) - C.get(r.c) - L.get(r.l) + F.get(k(r));
+      sum.set(k(r), (sum.get(k(r)) || 0) + res); n.set(k(r), (n.get(k(r)) || 0) + 1); });
+    F.forEach((_, lv) => F.set(lv, sum.get(lv) / n.get(lv))); };
+  const center = F => { const m = [...F.values()].reduce((a, v) => a + v, 0) / F.size; F.forEach((v, lv) => F.set(lv, v - m)); mu += m; };
+  for (let it = 0; it < 200; it++) {
+    fit(D, r => r.dr); center(D); fit(C, r => r.c); center(C); fit(L, r => r.l); center(L);
+    mu = kept.reduce((a, r) => a + r.y - D.get(r.dr) - C.get(r.c) - L.get(r.l), 0) / kept.length;
+  }
+  // Cars can only be compared through drivers who drove more than one car: find linked groups.
+  const parent = new Map(), find = x => { while (parent.get(x) !== x) x = parent.get(x); return x; };
+  kept.forEach(r => { ['d:' + r.dr, 'c:' + r.c].forEach(x => { if (!parent.has(x)) parent.set(x, x); }); parent.set(find('d:' + r.dr), find('c:' + r.c)); });
+  const groupLaps = new Map(); kept.forEach(r => { const g = find('c:' + r.c); groupLaps.set(g, (groupLaps.get(g) || 0) + 1); });
+  const mainGroup = [...groupLaps].sort((a, b) => b[1] - a[1])[0][0];
+  const pred = (c, l) => Math.exp(mu + C.get(c) + L.get(l));
+  const stat = (k, lv) => { const rs = kept.filter(r => r[k] === lv); return { laps: rs.length, drivers: new Set(rs.map(r => r.dr)).size, best: Math.min(...rs.map(r => r.ms)) }; };
+  const cars = [...C.keys()].map(id => ({ id, time: Math.exp(mu + C.get(id)), ...stat('c', id), linked: find('c:' + id) === mainGroup }))
+    .map(c => ({ ...c, ok: c.laps >= minLaps && c.linked })).sort((a, b) => a.time - b.time);
+  const lanes = [...L.keys()].map(id => ({ id, time: Math.exp(mu + L.get(id)), ...stat('l', id) })).sort((a, b) => a.time - b.time);
+  const laneOrder = opts.laneOrder ? opts.laneOrder.filter(l => L.has(l)) : [...L.keys()].sort();
+  // Most balanced races: every way to put different usable cars on the lanes, smallest predicted gap first.
+  const pool = cars.filter(c => c.ok).map(c => c.id), k = laneOrder.length, pairings = [];
+  if (k >= 1 && pool.length >= Math.max(2, k)) {
+    const pick = (chosen) => {
+      if (pairings.length > 200000) return;
+      if (chosen.length === k) { const t = chosen.map((c, i) => pred(c, laneOrder[i]));
+        pairings.push({ cars: [...chosen], lanes: laneOrder, times: t, gap: Math.max(...t) - Math.min(...t),
+          laps: Math.min(...chosen.map(c => cars.find(x => x.id === c).laps)) }); return; }
+      pool.forEach(c => { if (!chosen.includes(c)) { chosen.push(c); pick(chosen); chosen.pop(); } });
+    };
+    pick([]);
+    pairings.sort((a, b) => a.gap - b.gap);
+  }
+  return { cars, lanes, laneOrder, pred, pairings: pairings.slice(0, opts.top ?? 10), used: kept.length, dropped: rows.length - kept.length,
+    drivers: D.size, skipped: laps.length - rows.length };
 }
 /* ===== END PURE LOGIC ===== */
 
@@ -1538,7 +1608,53 @@ if (typeof document !== 'undefined' && document.getElementById('video')) (() => 
   window.__sounds = sounds;
 
   // ---------- init ----------
+  // ---------- BOP ----------
+  function renderBop() {
+    const ses = $('bSession').value, from = $('bFrom').value, minLaps = Number($('bMin').value);
+    const laps = lapLog.filter(r => (!ses || r.s === ses) && (!from || r.d.slice(0, 10) >= from));
+    const res = computeBop(laps, { minLaps, laneOrder: zones.map(z => z.name) });
+    const out = $('bopOut');
+    if (!res) { out.innerHTML = `<div class="panel"><p class="hint">No laps with a car and a lane yet${laps.length ? ' for these filters' : ''}. Pick a car on each lane in Practice, Qualifying or Race and drive some laps.</p></div>`; return; }
+    const laneColor = ln => zones.find(z => z.name === ln)?.color || 'var(--muted)';
+    const sec = ms => (ms / 1000).toFixed(3), pct = (a, b) => ((a / b - 1) * 100).toFixed(1) + '%';
+    const conf = n => n >= 40 ? '<span class="tag good">Good</span>' : n >= 15 ? '<span class="tag ok">Fair</span>' : '<span class="tag low">Low</span>';
+    const carCell = id => `${carPhotoHtml({ carId: id })}${esc(carById(id) ? carLabel(carById(id)) : recCar({ cid: id, cn: lapLog.find(r => r.cid === id)?.cn }))}`;
+    const fastCar = res.cars[0], fastLane = res.lanes[0];
+    const lanesHtml = res.lanes.map((l, i) => `<div class="stat" style="border-top:3px solid ${laneColor(l.id)}">
+        <b>${esc(l.id)}</b><small>${fmtTime(l.time)} · ${i === 0 ? (res.lanes.length > 1 ? 'fastest lane' : 'only lane with laps') : `+${sec(l.time - fastLane.time)} s (+${pct(l.time, fastLane.time)})`}</small>
+        <small>${l.laps} laps · ${l.drivers} drivers</small></div>`).join('');
+    const carsHtml = `<table><tr><th>#</th><th>Car</th><th>Avg lap</th><th>Gap</th>${res.laneOrder.map(l => `<th style="color:${laneColor(l)}">${esc(l)}</th>`).join('')}<th>Laps</th><th>Drivers</th><th>Data</th></tr>
+      ${res.cars.map((c, i) => `<tr style="${c.ok ? '' : 'opacity:.55'}"><td>${i + 1}</td><td>${carCell(c.id)}</td><td><b>${fmtTime(c.time)}</b></td>
+        <td>${i === 0 ? '–' : `+${sec(c.time - fastCar.time)} s (+${pct(c.time, fastCar.time)})`}</td>
+        ${res.laneOrder.map(l => `<td>${fmtTime(res.pred(c.id, l))}</td>`).join('')}
+        <td>${c.laps}</td><td>${c.drivers}</td><td>${!c.linked ? '<span class="tag low" title="Only driven by drivers who drove no other car, so the car and the driver can\'t be told apart">Can\'t compare</span>' : c.laps < minLaps ? '<span class="tag low">Too few laps</span>' : conf(c.laps)}</td></tr>`).join('')}</table>`;
+    const pairHtml = res.pairings.length ? `<table><tr><th>#</th>${res.laneOrder.map(l => `<th style="color:${laneColor(l)}">${esc(l)}</th>`).join('')}<th>Expected gap per lap</th><th>Data</th><th></th></tr>
+      ${res.pairings.map((p, i) => `<tr class="${i === 0 ? 'fastest' : ''}"><td>${i + 1}</td>${p.cars.map((c, j) => `<td>${carCell(c)}<div class="hint">${fmtTime(p.times[j])}</div></td>`).join('')}
+        <td><b>${sec(p.gap)} s</b> <span class="hint">(${pct(Math.max(...p.times), Math.min(...p.times))})</span></td><td>${conf(p.laps)}</td>
+        <td style="text-align:right"><button class="small" data-userace="${i}">Use in Race</button></td></tr>`).join('')}</table>`
+      : `<p class="hint">Not enough data to suggest races yet: it needs at least 2 cars with ${minLaps}+ laps each, driven by drivers who also drove another car.</p>`;
+    out.innerHTML = `
+      <div class="panel"><h2>Lanes</h2><div class="stats">${lanesHtml}</div>
+        ${res.lanes.length < 2 ? '<p class="hint">Only one lane has laps so far, so lanes can\'t be compared yet.</p>' : ''}</div>
+      <div class="panel"><h2>Most balanced races</h2><p class="hint">Car on each lane with the smallest expected gap, cars and lanes only. The gap is how far apart two equal drivers would be each lap.</p>${pairHtml}</div>
+      <div class="panel"><h2>Cars</h2><p class="hint">Average lap for an average driver, on an average lane and on each lane. Greyed-out cars are left out of the suggestions.</p>${carsHtml}</div>
+      <p class="hint">Based on ${res.used} laps by ${res.drivers} drivers.${res.dropped ? ` ${res.dropped} unusual laps (crashes, deslots, missed crossings) were left out.` : ''}${res.skipped ? ` ${res.skipped} laps with no car chosen aren't counted.` : ''}
+        Data: Good = 40+ laps, Fair = 15+, Low = fewer. More laps, and drivers who try several cars, make it more reliable.</p>`;
+    bopShown = res;
+  }
+  let bopShown = null;
+  ['bSession', 'bFrom', 'bMin'].forEach(id => $(id).addEventListener('change', renderBop));
+  $('bopOut').addEventListener('click', e => {
+    const b = e.target.closest('[data-userace]'); if (!b || !bopShown) return;
+    if (session?.running) { alert('Stop the running session first.'); return; }
+    const p = bopShown.pairings[Number(b.dataset.userace)];
+    setupCars.race = laneCars('race');
+    p.lanes.forEach((ln, j) => { const zi = zones.findIndex(z => z.name === ln); if (zi >= 0) setupCars.race[zi] = p.cars[j]; });
+    delete lastSession.race; raceMatch = null; save(); showTab('race');
+  });
+
   function renderAll() {
+    renderBop();
     renderZoneList(); renderCars(); renderDrivers(); ['practice', 'qualy', 'race'].forEach(t => renderBoard(t)); renderSide(); renderTournament(); renderRecords(); setButtons();
   }
   const saved = load();
