@@ -1075,12 +1075,14 @@ if (typeof document !== 'undefined' && document.getElementById('video')) (() => 
     lastSession[s.type] = s; session = null;
     setButtons(); renderAll(); save();
   }
+  // Lanes can be changed before a session, and also during a running Practice (not during Qualifying or Race).
+  function selectsLocked(type) { return !!session && !(session.running && session.type === 'practice' && type === 'practice'); }
   function setButtons() {
     ['practice', 'qualy', 'race'].forEach(type => {
       const tab = $('tab-' + type), mine = session?.type === type;
       tab.querySelector('[data-act=start]').disabled = !!session;
       tab.querySelector('[data-act=stop]').disabled = !mine;
-      tab.querySelectorAll('.board select').forEach(s => s.disabled = !!session);
+      tab.querySelectorAll('.board select').forEach(s => s.disabled = selectsLocked(type));
       const btn = document.querySelector(`nav button[data-tab=${type}]`);
       btn.innerHTML = btn.textContent.replace(/\s*$/, '') + (mine ? '<span class="dot"></span>' : '');
     });
@@ -1151,12 +1153,14 @@ if (typeof document !== 'undefined' && document.getElementById('video')) (() => 
     const winnerId = type === 'race' && s?.results?.[0]?.laps > 0 ? s.results[0].id : null;
     const allLaps = s ? s.recs.flatMap(r => r.laps) : [];
     const fastest = allLaps.length ? Math.min(...allLaps) : null; // fastest lap of the session: purple
+    const lock = selectsLocked(type) ? 'disabled' : '';
+    const heads = (z, i) => `
+        <div class="lane-head"><span class="lname">${esc(z.name)}</span><select data-drv ${lock}>${opts(drv[i])}</select></div>
+        <div class="lane-head" style="margin-top:6px"><span class="lname" style="color:var(--muted);font-size:12px;letter-spacing:.1em">CAR</span><select data-car ${lock}>${copts(carSel[i])}</select></div>`;
     const html = (z, i) => {
       const rec = s?.recs[i], d = driverById(drv[i]), best = rec?.best;
       const cls = t => t == null ? '' : t === fastest ? 'fastest' : t === best ? 'best' : '';
       return `
-        <div class="lane-head"><span class="lname">${esc(z.name)}</span><select data-drv ${session ? 'disabled' : ''}>${opts(drv[i])}</select></div>
-        <div class="lane-head" style="margin-top:6px"><span class="lname" style="color:var(--muted);font-size:12px;letter-spacing:.1em">CAR</span><select data-car ${session ? 'disabled' : ''}>${copts(carSel[i])}</select></div>
         <div class="who">${d ? avatar(d) : ''}<div><div class="nm ${winnerId && winnerId === drv[i] ? 'winner' : ''}">${d ? esc(d.name) + (winnerId === drv[i] ? ' ' + TROPHY : '') : ''}</div>
           <div class="sub">${d ? `${d.number !== '' && d.number != null ? '#' + esc(d.number) + ' · ' : ''}${carSel[i] ? carPhotoHtml({ carId: carSel[i] }) + esc(carLabel(carById(carSel[i]))) : 'no car chosen'}` : ''}</div></div></div>
         <div class="meter"><div></div><span style="left:${z.det.triggerFraction * 100}%"></span></div>
@@ -1169,12 +1173,12 @@ if (typeof document !== 'undefined' && document.getElementById('video')) (() => 
         <div class="laps"><table>${(rec?.laps || []).map((t, k) => `<tr class="${cls(t)}"><td>Lap ${k + 1}</td><td style="text-align:right">${fmtTime(t)}</td></tr>`).reverse().join('')}</table></div>`;
     };
     if (onlyLane != null && board.children.length === zones.length) {
-      [...board.children].forEach((el, i) => { el.innerHTML = html(zones[i], i); }); // all lanes: the purple lap may move
+      [...board.children].forEach((el, i) => { el.querySelector('.lane-body').innerHTML = html(zones[i], i); }); // all lanes: the purple lap may move
       const el = board.children[onlyLane];
       el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
       return;
     }
-    board.innerHTML = zones.map((z, i) => `<div class="lane" style="--c:${z.color}" data-i="${i}">${html(z, i)}</div>`).join('');
+    board.innerHTML = zones.map((z, i) => `<div class="lane" style="--c:${z.color}" data-i="${i}">${heads(z, i)}<div class="lane-body">${html(z, i)}</div></div>`).join('');
   }
   ['practice', 'qualy', 'race'].forEach(type => {
     const tab = $('tab-' + type);
@@ -1189,6 +1193,12 @@ if (typeof document !== 'undefined' && document.getElementById('video')) (() => 
       }
       delete lastSession[type];
       if (type === 'race') raceMatch = null;
+      if (session?.running && session.type === type) {
+        // Driver or car swapped during practice: laps done so far are already saved with who and what did them.
+        // The lap in progress isn't counted; timing starts again at the next pass over the line.
+        session.drivers[i] = laneDrivers(type)[i]; session.cars[i] = laneCars(type)[i];
+        session.recs[i] = new LapRecorder();
+      }
       save(); renderBoard(type); renderSide();
     });
     tab.querySelector('[data-act=stop]').addEventListener('click', () => stopSession());
