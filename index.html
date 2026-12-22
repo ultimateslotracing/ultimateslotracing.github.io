@@ -94,6 +94,8 @@
   .strip .ticks { position:absolute; inset:0 24px 0 125px; display:flex; }
   .strip .ticks span { flex:1; border-right:1px dashed rgba(255,255,255,.18); font-size:11px; color:rgba(255,255,255,.35); text-align:right; padding:2px 4px; }
   .strip .stripe { position:absolute; left:0; right:0; top:50%; height:3px; margin-top:-1px; background:var(--c); opacity:.55; }
+  .strip .startline { position:absolute; left:125px; top:0; bottom:0; width:0; border-left:2px solid rgba(255,255,255,.55); }
+  .strip .startline span { position:absolute; left:4px; bottom:2px; font-size:9px; letter-spacing:.12em; color:rgba(255,255,255,.45); }
   .strip .flag { position:absolute; right:0; top:0; bottom:0; width:24px;
     background: conic-gradient(#fff 25%, #111 0 50%, #fff 0 75%, #111 0) 0 0 / 12px 12px; }
   .strip .car { position:absolute; top:7px; height:50px; width:125px; transition: left .8s cubic-bezier(.3,.7,.3,1); display:flex; align-items:center; }
@@ -1264,7 +1266,7 @@ if (typeof document !== 'undefined' && document.getElementById('video')) (() => 
     const html = lanesIn.map(({ z, i, id }) => {
       const d = driverById(id), n = laps(i), f = Math.min(1, n / target);
       const num = d?.number !== '' && d?.number != null ? d.number : i + 1;
-      return `<div class="strip" style="--c:${z.color}" data-i="${i}"><div class="ticks">${ticks}</div><div class="stripe"></div><div class="flag"></div>
+      return `<div class="strip" style="--c:${z.color}" data-i="${i}"><div class="ticks">${ticks}</div><div class="stripe"></div><div class="startline"><span>START</span></div><div class="flag"></div>
         <div class="tag">${esc(d?.name || '')} · <span class="count">${n}/${target}</span></div>
         <div class="car" style="left:${carLeft(f)}">${carSvg(z.color, num)}</div></div>`;
     }).join('');
